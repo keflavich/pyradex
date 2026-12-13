@@ -6,6 +6,50 @@ probability approximation within RADEX and DESPOTIC.  It's mostly a collection
 of 'notes to self' to help me understand how the individual parameters are
 defined.
 
+Summary: how to make them agree (LVG)
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+RADEX (``method=2``) and DESPOTIC (``escapeProbGeom='LVG'``) define the
+optical depth and the escape probability differently:
+
+.. math::
+
+   \tau_R = \frac{A_{ul} \lambda^3}{8 \pi\, 1.0645\, \Delta V} N_{mol}
+            \left(x_l \frac{g_u}{g_l} - x_u\right), \qquad
+   \beta_R = \frac{1 - e^{-1.17 \tau_R}}{1.17 \tau_R}
+
+   \tau_D = \frac{A_{ul} \lambda^3}{8 \pi\, |dv/dr|} x_s n_H
+            \left(x_l \frac{g_u}{g_l} - x_u\right), \qquad
+   \beta_D = \frac{1 - e^{-\tau_D}}{\tau_D}
+
+(RADEX's form is ``2 (1 - exp(-2.34 taur)) / (4.68 taur)`` with
+``taur = tau/2``.)  The escape probabilities, and hence the level
+populations, are identical when :math:`\tau_D = 1.17\,\tau_R`.  With
+:math:`N_{mol} = n_{mol} L` this requires
+
+.. math::
+
+   \frac{dv}{dr} = \frac{1.0645}{1.17} \frac{\Delta V}{L}
+
+and DESPOTIC's ``tau`` output is then 1.17 times RADEX's.  Also, pyradex's
+``abundance`` is relative to the total collider density (i.e., H2), while
+DESPOTIC's is relative to H nuclei, so DESPOTIC needs half the value.
+
+With these choices the two codes agree to ~1e-5 in :math:`T_{ex}` (and an
+independent numpy solver agrees with DESPOTIC to machine precision) as long
+as every line has :math:`0.02 < \tau_R < 14`.  Outside that range RADEX
+switches to other approximations that no parameter mapping can remove:
+
+* :math:`\tau_R < 0.02`: :math:`\beta_R = 1` (differences of ~1e-3 in
+  :math:`T_{ex}`)
+* :math:`\tau_R > 14`: :math:`\beta_R = 2 / (4\,\tau_r \sqrt{\ln(\tau_r/\sqrt{\pi})})`,
+  up to 2x smaller than the exponential form at :math:`\tau \sim 10^3`
+  (differences of several to tens of percent in optically thick,
+  subthermally excited lines)
+
+The rest of this document is the original exploration that led here; some of
+its intermediate factors (e.g. ``1.27`` or ``2 sqrt(8 ln 2)``) are wrong.
+
 Math versions of despotic and radex:
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 

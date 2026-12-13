@@ -54,13 +54,17 @@ class Despotic(object):
         hcolumn: float
             The total column density of hydrogen.
         abundance: float
-            The molecule's abundance relative to H (NOT H2 as is normally done!).
+            The molecule's abundance relative to H nuclei (NOT H2 as is
+            normally done, and NOT relative to the total collider density as
+            in `pyradex.Radex`!).  For a pure-H2 gas, use half the
+            abundance you would give to `pyradex.Radex`.
         tbackground: float
             Background radiation temperature (e.g., CMB)
         deltav: float
-            The FWHM line width (really, the single-zone velocity width to
-            scale the column density by: this is most sensibly interpreted as a
-            velocity gradient (dv/dR))
+            The FWHM line width in km/s, as passed to RADEX.  For the LVG
+            geometry this is interpreted as a velocity gradient in km/s/pc
+            (pyradex's default length scale is 1 pc) and converted to the
+            DESPOTIC ``dVdr`` that reproduces RADEX's escape probabilities.
         sigmaNT: float
             Nonthermal velocity dispersion
             (this is strictly ignored - deltav IS sigmant)
@@ -111,26 +115,41 @@ class Despotic(object):
         self.cloud.comp.computeDerived(self.cloud.nH)
         self.lineLum()
 
+    # RADEX (LVG) and DESPOTIC (LVG) use different normalizations:
+    #   RADEX:    tau_R = A lambda^3 N / (8 pi 1.0645 dV)
+    #             beta  = (1 - exp(-1.17 tau_R)) / (1.17 tau_R)
+    #   DESPOTIC: tau_D = A lambda^3 x_s n_H / (8 pi dV/dr)
+    #             beta  = (1 - exp(-tau_D)) / tau_D
+    # The escape probabilities (and therefore the level populations) agree
+    # when tau_D = 1.17 tau_R, i.e. when
+    #   dV/dr = (1.0645 / 1.17) * dV / L,    with N = n_mol L.
+    # pyradex uses L = 1 pc, so a RADEX line width ``deltav`` [km/s]
+    # corresponds to dV/dr = (1.0645/1.17) deltav [km/s/pc].  See
+    # docs/notes.rst.  Note that DESPOTIC's reported ``tau`` will then be
+    # 1.17x RADEX's.  The two codes still differ for lines with tau_R < 0.02
+    # (RADEX sets beta=1) or tau_R > 14 (RADEX switches to an asymptotic
+    # form), which no choice of dV/dr can remove.
+    _lvg_dvdr_factor = 1.0645 / 1.17
+
     @property
     def deltav(self):
-        if self.cloud.sigmaNT > 0:
-            return (self.cloud.sigmaNT*u.cm/u.s).to(u.km/u.s)
-        elif self.cloud.dVdr > 0:
-            return (self.cloud.dVdr*u.s**-1).to(u.km/u.s/u.pc)
+        if self.escapeProbGeom == 'LVG':
+            if self.cloud.dVdr <= 0:
+                raise ValueError("The velocity gradient is zero")
+            return ((self.cloud.dVdr / self._lvg_dvdr_factor) *
+                    u.s**-1).to(u.km/u.s/u.pc)
         else:
-            raise ValueError("The velocity gradient is zero")
+            return (self.cloud.sigmaNT*u.cm/u.s).to(u.km/u.s)
 
     @deltav.setter
     def deltav(self, deltav):
 
         if self.escapeProbGeom == 'LVG':
             self._dv = united(self.cloud.dVdr,u.s**-1)
-            # See notes.rst: DESPOTIC must have a different dVdR to get the
-            # same results as RADEX
-            # 1.0645 / sqrt(8*log(2)) = sqrt(2 * pi) / (8*log(2))
+            # deltav is the RADEX line width per pc (pyradex's default
+            # length); see the comment above ``_lvg_dvdr_factor``
             self.cloud.dVdr = (uvalue(united(deltav,u.km/u.s/u.pc),u.s**-1) *
-                               np.sqrt(8*np.log(2))*2)
-            # (2*np.pi)**0.5/(8*np.log(2))
+                               self._lvg_dvdr_factor)
 
         else:
             self._dv = united(self.cloud.sigmaNT,u.km/u.s)
