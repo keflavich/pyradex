@@ -139,7 +139,11 @@ class Despotic(object):
             return ((self.cloud.dVdr / self._lvg_dvdr_factor) *
                     u.s**-1).to(u.km/u.s/u.pc)
         else:
-            return (self.cloud.sigmaNT*u.cm/u.s).to(u.km/u.s)
+            # return the FWHM corresponding to the total (thermal +
+            # nonthermal) dispersion, i.e. the inverse of the setter
+            sigmaNT = (self.cloud.sigmaNT*u.cm/u.s).to(u.km/u.s)
+            sigmaTot = np.sqrt(sigmaNT**2 + self.sigma_thermal**2)
+            return sigmaTot * np.sqrt(8*np.log(2))
 
     @deltav.setter
     def deltav(self, deltav):
@@ -152,13 +156,35 @@ class Despotic(object):
                                self._lvg_dvdr_factor)
 
         else:
-            self._dv = united(self.cloud.sigmaNT,u.km/u.s)
+            self._dv = united(self.cloud.sigmaNT,u.cm/u.s)
 
+            # DESPOTIC's sphere and slab optical depths use the emitter's
+            # total velocity dispersion, sigmaTot^2 = sigmaNT^2 + kT/m_mol,
+            # with sigmaNT in cm/s.  Choose sigmaNT such that sigmaTot is
+            # the dispersion of a Gaussian with the requested FWHM.
             FWHM = united(deltav,u.km/u.s)
             self.sigmaTot = FWHM/np.sqrt(8.0*np.log(2))
+            sigma_thermal_sq = self.sigma_thermal**2
+            if self.sigmaTot**2 < sigma_thermal_sq:
+                raise ValueError("The requested line width ({0}) is smaller "
+                                 "than the thermal line width of {1} at "
+                                 "T={2} K ({3})"
+                                 .format(FWHM, self.species, self.cloud.Tg,
+                                         np.sqrt(sigma_thermal_sq) *
+                                         np.sqrt(8*np.log(2))))
             self.cloud.sigmaNT = uvalue(np.sqrt(self.sigmaTot**2 -
-                                                self.cs**2/self.cloud.emitters[self.species].data.molWgt),
-                                        u.km/u.s)
+                                                sigma_thermal_sq),
+                                        u.cm/u.s)
+
+    @property
+    def sigma_thermal(self):
+        """
+        Thermal velocity dispersion of the emitting species, computed the
+        same way DESPOTIC does (kT / (molWgt * (m_p + m_e)))
+        """
+        molwgt = self.cloud.emitters[self.species].data.molWgt
+        return np.sqrt(constants.k_B*united(self.cloud.Tg,u.K) /
+                       (molwgt*(constants.m_p+constants.m_e))).to(u.km/u.s)
 
     @property
     def cs(self):
@@ -167,6 +193,10 @@ class Despotic(object):
     def lineLum(self, **kwargs):
         if 'escapeProbGeom' not in kwargs:
             kwargs['escapeProbGeom'] = self.escapeProbGeom
+        # DESPOTIC by default boosts collision rates by a clumping factor
+        # sqrt(1 + 0.75 sigmaNT^2/cs^2), which has no RADEX equivalent.
+        # Disable it unless explicitly requested.
+        kwargs.setdefault('noClump', True)
         return self.cloud.lineLum(self.species, **kwargs)
 
     @property
