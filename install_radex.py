@@ -132,6 +132,27 @@ def patch_radex():
             else:
                 f.write(line)
 
+    # Fix NaN escape probabilities for strongly masing lines in the LVG
+    # geometry.  RADEX's first iteration is optically thin, which can
+    # produce population inversions with tau < -14 (e.g., CO 1-0 at
+    # T=100 K, n=1e4, N=1e19, dv=1 km/s).  Those fall into the large-|tau|
+    # branch, which takes log(taur/sqrt(pi)) of a negative number; the NaN
+    # then poisons the whole solution and RADEX reports tau~1e-17 and
+    # negative Tex.  Using |taur| (as DESPOTIC does) fixes this and leaves
+    # the result for tau > 0 unchanged.
+    with open('Radex/src/matrix.f') as f:
+        matrix = f.read()
+    bad_lvg = "beta = 2.0/(taur*4.0*(sqrt(log(taur/sqrt(pi)))))"
+    good_lvg = "beta = 2.0/(abs(taur)*4.0*(sqrt(log(abs(taur)/sqrt(pi)))))"
+    if bad_lvg in matrix:
+        matrix = matrix.replace(bad_lvg, good_lvg)
+        with open('Radex/src/matrix.f', 'w') as f:
+            f.write(matrix)
+    elif good_lvg not in matrix:
+        warnings.warn("Could not find the LVG escape probability line in "
+                      "Radex/src/matrix.f; the masing-line NaN fix was not "
+                      "applied.")
+
     with open('Radex/src/readdata.f') as f:
         lines = f.readlines()
 
