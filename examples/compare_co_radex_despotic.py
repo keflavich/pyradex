@@ -1,95 +1,75 @@
-import pyradex
-import pylab as pl
-from astropy import units as u
-from pyradex.utils import united,uvalue,get_datafile
-import numpy as np
+"""
+Side-by-side comparison of RADEX and DESPOTIC in the LVG approximation.
+
+Matching the two codes requires care:
+
+* pyradex's ``abundance`` is relative to the total collider density (here
+  H2), whereas DESPOTIC's is relative to H nuclei, so DESPOTIC needs half the
+  value.
+* RADEX's LVG escape probability is beta = (1-exp(-1.17 tau))/(1.17 tau) with
+  tau = A lambda^3 N / (8 pi 1.0645 dV), while DESPOTIC uses
+  beta = (1-exp(-tau))/tau.  `pyradex.despotic_interface.Despotic` converts
+  ``deltav`` to the DESPOTIC dV/dr that makes the escape probabilities agree.
+  DESPOTIC's reported ``tau`` is then 1.17x RADEX's.
+
+With matched inputs the excitation temperatures agree to ~1e-5 as long as
+every line has 0.02 < tau_RADEX < 14.  Outside that range RADEX switches to
+different escape probability approximations (beta=1 for small tau, an
+asymptotic form for large tau), which produce differences of ~1e-3 (thin)
+up to tens of percent (very thick, subthermally excited lines).  See
+docs/notes.rst.
+"""
 import os
 
-def test_co():
-    mydir = os.path.dirname(os.path.realpath(__file__))
+import numpy as np
+from astropy import units as u
 
-    print mydir
-    datapath,speciesdat = get_datafile('co', savedir=os.path.join(mydir,'data/'))
-    print datapath,speciesdat
+import pyradex
+import pyradex.despotic_interface
 
-    R = pyradex.Radex(species='co', abundance=1e-4, column=None,
-                      temperature=10,
-                      collider_densities={'ph2':990,'oh2':10}, deltav=2.0,
-                      datapath=datapath, escapeProbGeom='lvg')
-    D = pyradex.despotic_interface.Despotic(hcolumn=2e21, species='co',
-                                            temperature=10,
-                                            abundance=1e-4,
-                                            collider_densities={'ph2':990,'oh2':10},
-                                            deltav=2.0,
-                                            datapath=datapath,
-                                            escapeProbGeom='lvg')
 
-    # make sure we're dealing with identical qtys
-    assert uvalue(D.temperature,u.K) == uvalue(R.temperature,u.K)
-    assert R.density == D.density
-    #np.testing.assert_approx_equal(uvalue(D.cloud.colDen/2,u.cm**-2), uvalue(R.h2column,u.cm**-2))
+def compare_co(temperature=20, density=1e5, abundance=3e-7, deltav=1.0,
+               datapath=None, nlines=5):
+    """
+    Run RADEX and DESPOTIC on the same CO problem.
 
-    # make sure RADEX converged
-    assert R.run_radex() < 200
+    ``density`` is n(pH2) [cm^-3] and ``abundance`` is X(CO) relative to H2,
+    as in `pyradex.Radex`.
+    """
+    if datapath is None:
+        datapath = os.path.dirname(os.path.realpath(__file__))
 
-    print "RADEX N/dv/1.0645: ",R.radex.cphys.cdmol/(R.radex.cphys.deltav/1e5)/1.0645
-    print "RADEX N/dv/1.27: ",R.radex.cphys.cdmol/(R.radex.cphys.deltav/1e5)/1.27
-    print "DESPOTIC xs NH / dvdr",D.cloud.emitters['co'].abundance * D.cloud.colDen / (D.cloud.dVdr*3.08e18/1e5)
+    R = pyradex.Radex(species='co', abundance=abundance, column=None,
+                      temperature=temperature,
+                      collider_densities={'ph2': density, 'oh2': 0},
+                      deltav=deltav, datapath=datapath, escapeProbGeom='lvg')
+    D = pyradex.despotic_interface.Despotic(
+        species='co', temperature=temperature,
+        # DESPOTIC abundances are per H nucleus
+        abundance=abundance / 2.,
+        collider_densities={'ph2': density, 'oh2': 0},
+        deltav=deltav, datapath=datapath, escapeProbGeom='lvg')
 
+    R.run_radex()
     TR = R.get_table()
     TD = D.get_table(noClump=True)
 
-    R.source_area = 1*u.arcsec**2
+    print("RADEX column: {0}".format(R.column))
+    print("{0:>6s} {1:>10s} {2:>10s} {3:>9s} {4:>10s} {5:>11s}"
+          .format('line', 'Tex(R)', 'Tex(D)', 'D/R-1', 'tau(R)', 'tau(D)/1.17'))
+    for ii in range(nlines):
+        texr, texd = TR['Tex'][ii], TD['Tex'][ii]
+        print("{0:>6s} {1:10.4f} {2:10.4f} {3:9.1e} {4:10.4g} {5:11.4g}"
+              .format('{0}-{1}'.format(ii+1, ii), texr, texd, texd/texr-1,
+                      TR['tau'][ii], TD['tau'][ii]/1.17))
 
-    print("DV: D: {0}  R: {1}".format(D.deltav, R.deltav))
-    print(R.line_flux_density[:5])
-    print(R.line_brightness_temperature(1*u.arcsec**2)[:5])
-    print(R.source_line_brightness_temperature[:5])
-    print(R.T_B[:5])
+    return D, R
 
-    TR[:5]['frequency','Tex','tau','upperlevelpop','lowerlevelpop'].pprint()
-    TD[:5]['frequency','Tex','tau','upperlevelpop','lowerlevelpop'].pprint()
-    print(np.array(TR['tau'][:5]))
-    print(np.array(TD['tau'][:5]))
-    print(np.array(TR['tau'][:5])/np.array(TD['tau'][:5]))
-
-    return D,R
-
-def compare_levpops(D,R):
-    uplevs = {'R':[], 'D': []}
-    betas = {'R':[], 'D': []}
-
-    for dv in range(1,6):
-        R.deltav = dv
-        # 1.27 gets them to very nearly agree, but still not quite, and not consistent.
-        # I think I'm no closer to an answer.
-        D.deltav = dv
-        R.run_radex()
-        D.recompute()
-        uplevs['R'].append(R.upperlevelpop)
-        uplevs['D'].append(D.upperlevelpop)
-        betas['R'].append(R.beta[:len(D.beta)])
-        betas['D'].append(D.beta)
-
-    uplevs['R'] = np.array(uplevs['R'])
-    uplevs['D'] = np.array(uplevs['D'])
-    betas['R'] = np.array(betas['R'])
-    betas['D'] = np.array(betas['D'])
-
-    pl.plot((uplevs['R'][:,:6]-uplevs['D'][:,:6])/uplevs['D'][:,:6])
-    #pl.plot(uplevs['D'][:,:4], linestyle=':')
-    pl.figure(3)
-    pl.clf()
-    pl.plot((betas['R'][:,:5]-betas['D'][:,:5]).T, '-')
-
-    return uplevs
 
 if __name__ == '__main__':
-    D,R = test_co()
-    pl.figure(1)
-    uplevs = compare_levpops(D,R)
-    pl.figure(2)
-    pl.plot(D.beta)
-    pl.plot(R.beta[:len(D.beta)])
-    pl.show()
-
+    pc = u.pc.to(u.cm)
+    print("All lines 0.02 < tau < 14: agreement to ~1e-5")
+    compare_co(temperature=20, density=1e5, abundance=1e17/(1e5*pc))
+    print()
+    print("Optically thick, subthermal: RADEX's large-tau beta differs")
+    compare_co(temperature=20, density=1e2, abundance=1e17/(1e2*pc))
