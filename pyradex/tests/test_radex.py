@@ -204,6 +204,24 @@ def test_mod_params():
     np.testing.assert_almost_equal(tbl[0]['Tex'], 37.83, decimal=1)
 
 
+def test_lvg_masing_first_iteration():
+    """
+    At these conditions the (optically thin) first iteration inverts CO 1-0
+    with tau ~ -50; unpatched RADEX takes log() of a negative number in the
+    LVG escape probability and returns garbage (tau ~ 1e-17, negative Tex).
+    The correct answer is a nearly thermalized, optically thick spectrum.
+    """
+    RR = Radex(datapath='examples/', species='co', column=1e19,
+               collider_densities={'pH2': 1e4, 'oH2': 0},
+               temperature=100, deltav=1.0, escapeProbGeom='lvg')
+    tbl = RR()
+    assert np.all(np.isfinite(tbl['Tex'][:3]))
+    # values from an independent solution of the same equations
+    np.testing.assert_allclose(tbl['Tex'][:3], [98.492, 99.433, 99.462],
+                               rtol=1e-3)
+    assert np.all(tbl['tau'][:3] > 10)
+
+
 if __name__ == "__main__":
     test_call()
     test_parse_example()
